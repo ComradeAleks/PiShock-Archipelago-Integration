@@ -17,12 +17,18 @@ pishock:
   api_key: ---API-Key---
   client_id: 12345
 
-# PiShock device and activation profiles:
+# For OpenShock, put your API key here instead.
+openshock:
+  api_key: ---OpenShock API KEY---
+
+# Device profiles. For OpenShock, share_code isn't used and you only need device_id.
 device_profiles:
   Device_1:
     device_id: 12345
     share_code: ShareCode
     
+# Activation profiles. Intensity is percentage (1-100) and duration is in milliseconds.
+# mode is what the device does: 0 = activation, 1 = vibrate, 2 = beep
 activation_profiles:
   Activation_1:
     mode: 0
@@ -41,6 +47,7 @@ DEFAULT_ARCHIPELAGO_CONFIG = """# This is the configuration file for the program
 # You can optionally specify custom activation profiles here. 
 # Any you specify here that have the same name as in pishock_config.yaml
 # will take precedence over the ones in pishock_config.yaml.
+# mode is what the device does: 0 = activation, 1 = vibrate, 2 = beep
 activation_profiles:
   Activation_1:
     mode: 0
@@ -258,15 +265,19 @@ def validate_pishock_config(doc):
     """
     Expected schema:
 
-    pishock:                # required
+    pishock:                # optional
       username: str         # required
       api_key: GUID string  # required (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)
       client_id: int        # required
 
+    openshock:              # optional
+      api_key: str          # required
+      hub_id: GUID string   # required (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)
+
     device_profiles:        # optional
       <any_name>:
         device_id: int >= 0               # required
-        share_code: UPPER HEX string      # required
+        share_code: UPPER HEX string      # optional
 
     activation_profiles:    # optional
       <any_name>:
@@ -276,17 +287,33 @@ def validate_pishock_config(doc):
     """
     require_mapping(doc, "$")
 
+    pishock = False
+    openshock = False
+
     # --- pishock ---
-    pishock = require_present(doc, "pishock", "$")
-    require_mapping(pishock, "$.pishock")
+    if "pishock" in doc:
+        try:
+            validate_pishock_api_config(doc)
+        except ValueError as e:
+            print(e)
+        else:
+            pishock = True
 
-    username = require_str(require_present(pishock, "username", "$.pishock"), "$.pishock.username")
-    api_key  = require_str(require_present(pishock, "api_key",  "$.pishock"), "$.pishock.api_key")
-    client_id = require_int(require_present(pishock, "client_id", "$.pishock"), "$.pishock.client_id")
+    # --- openshock ---
+    if "openshock" in doc:
+        try:
+            validate_openshock_api_config(doc)
+        except ValueError as e:
+            print(e)
+        else:
+            openshock = True
 
-    if not is_guid(api_key):
-        raise ValueError("$.pishock.api_key must be a GUID like xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx.")
+    if not (pishock or openshock):
+        raise ValueError("Invalid configuration: either PiShock or OpenShock must be configured.")
         
+    if pishock and openshock:
+        raise ValueError("Invalid configuration: you cannot use both PiShock and OpenShock APIs at the same time.")
+
     if "devices" in doc and ("device_profiles" in doc or "activation_profiles" in doc):
         raise ValueError(
             "Invalid configuration: 'devices' is mutually exclusive with 'device_profiles' and 'activation_profiles'. \n"
@@ -303,12 +330,16 @@ def validate_pishock_config(doc):
             path = f"$.devices.{name}"
             require_mapping(device, path)
             
-            dev_id = require_int(require_present(device, "device_id", path), f"{path}.device_id")
-            if dev_id < 0:
-                raise ValueError(f"{path}.device_id must be a non-negative integer.")
+            if pishock:
+                dev_id = require_int(require_present(device, "device_id", path), f"{path}.device_id")
+                if dev_id < 0:
+                    raise ValueError(f"{path}.device_id must be a non-negative integer.")
+            elif openshock:
+                dev_id = require_str(require_present(device, "device_id", path), f"{path}.device_id")
             
-            share_code = require_str(require_present(device, "share_code", path), f"{path}.share_code")
-            if not is_upper_hex(share_code):
+            if pishock:
+                share_code = require_str(require_present(device, "share_code", path), f"{path}.share_code")
+            if pishock and not is_upper_hex(share_code):
                 raise ValueError(f"{path}.share_code must be UPPERCASE hexadecimal (0-9, A-F).")
                 
             mode = require_int(require_present(device, "mode", path), f"{path}.mode")
@@ -333,33 +364,53 @@ def validate_pishock_config(doc):
             path = f"$.device_profiles.{name}"
             require_mapping(prof, path)
 
-            dev_id = require_int(require_present(prof, "device_id", path), f"{path}.device_id")
-            if dev_id < 0:
-                raise ValueError(f"{path}.device_id must be a non-negative integer.")
+            if pishock:
+                dev_id = require_int(require_present(prof, "device_id", path), f"{path}.device_id")
+                if dev_id < 0:
+                    raise ValueError(f"{path}.device_id must be a non-negative integer.")
+            elif openshock:
+                dev_id = require_str(require_present(prof, "device_id", path), f"{path}.device_id")
 
-            share_code = require_str(require_present(prof, "share_code", path), f"{path}.share_code")
-            if not is_upper_hex(share_code):
+            if pishock:
+                share_code = require_str(require_present(prof, "share_code", path), f"{path}.share_code")
+            if pishock and not is_upper_hex(share_code):
                 raise ValueError(f"{path}.share_code must be UPPERCASE hexadecimal (0-9, A-F).")
 
             if dev_id in seen_ids:
                 raise ValueError(f"{path}.device_id duplicates another device_id: {dev_id}")
-            if share_code in seen_codes:
+            if pishock and share_code in seen_codes:
                 raise ValueError(f"{path}.share_code duplicates another share_code: {share_code}")
 
             seen_ids.add(dev_id)
-            seen_codes.add(share_code)
+            if pishock:
+                seen_codes.add(share_code)
 
     # --- activation_profiles (optional) ---
     if "activation_profiles" in doc:
         validate_activation_profiles_block(doc["activation_profiles"], "$.activation_profiles")
 
-    return {
-        "username": username,
-        "api_key": api_key,
-        "client_id": client_id,
-        # You can also return normalized/validated device/activation dicts if useful
-    }
+    return { "pishock": pishock, "openshock": openshock }
 
+def validate_pishock_api_config(doc):
+    pishock = require_present(doc, "pishock", "$")
+    require_mapping(pishock, "$.pishock")
+
+    username = require_str(require_present(pishock, "username", "$.pishock"), "$.pishock.username")
+    api_key  = require_str(require_present(pishock, "api_key",  "$.pishock"), "$.pishock.api_key")
+    client_id = require_int(require_present(pishock, "client_id", "$.pishock"), "$.pishock.client_id")
+
+    if not is_guid(api_key):
+        raise ValueError("$.pishock.api_key must be a GUID like xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx.")
+
+def validate_openshock_api_config(doc):
+    openshock = require_present(doc, "openshock", "$")
+    api_key = require_str(require_present(openshock, "api_key",  "$.openshock"), "$.openshock.api_key")
+    hub_id = require_str(require_present(openshock, "hub_id",  "$.openshock"), "$.openshock.hub_id")
+
+    if not len(api_key) == 64:
+        raise ValueError("$.openshock.api_key must be 64 characters long")
+    if not is_guid(hub_id):
+        raise ValueError("$.openshock.hub_id must be a GUID like xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx.")
         
 # ---------------- Schema validation: archipelago_config.yaml ----------------
 
@@ -406,7 +457,7 @@ def validate_archipelago_config(doc, pishock_devices, device_profiles, activatio
                 device_name = f"{device_key}{activation_key}"
                 pishock_devices[device_name] = {
                     "device_id": device_value["device_id"],
-                    "share_code": device_value["share_code"],
+                    "share_code": device_value.get("share_code", None),
                     "mode": activation_value["mode"],
                     "intensity": activation_value["intensity"],
                     "duration": activation_value["duration"]

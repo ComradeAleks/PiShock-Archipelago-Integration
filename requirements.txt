@@ -1,0 +1,4 @@
+websockets == 17.4
+PyYAML == 6.0.*
+requests == 2.34.*
+pywin32; sys_platform == "win32"

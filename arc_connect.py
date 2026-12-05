@@ -4,7 +4,7 @@ import uuid
 import json
 import contextlib
 import websockets
-import websocket2
+from client_base import send_activation
 import settings
 import asyncio
 
@@ -83,7 +83,7 @@ async def connect_archipelago():
             await ws.close()
         return
 
-async def archipelago_client(pishock_client, connected_successfully):
+async def archipelago_client(shocker_client, connected_successfully):
     slot_name = SLOT_NAME
     password = PASSWORD
     name_maps = {}
@@ -205,10 +205,10 @@ async def archipelago_client(pishock_client, connected_successfully):
                     #print(d)
                     if "TrapLink" in t or c == "TrapLink":
                         print(f"TrapLink: {d.get('source')!r} sent a {d.get('trap_name')!r}")
-                        await websocket2.send_activation(settings.trapLink_devices, pishock_client)
+                        await send_activation(settings.trapLink_devices, shocker_client)
                     if "DeathLink" in t or c == "DeathLink":
                         print(f"DeathLink from {d.get('source')!r} because of {d.get('cause')!r}")
-                        await websocket2.send_activation(settings.Deathlink_devices, pishock_client)
+                        await send_activation(settings.Deathlink_devices, shocker_client)
                 
 
                 # when you get an item
@@ -220,11 +220,11 @@ async def archipelago_client(pishock_client, connected_successfully):
                     # 2) gets the item_id, from the JSON text field (items you receive from others are handled by ReceivedItems)
                     if sender_id in MY_SLOT_IDS or (items_not_for_self and not Is_player):
                         print("checking for item")
-                        await check_for_items(cmd, name_maps, slot_games, game, pishock_client, Is_player)
+                        await check_for_items(cmd, name_maps, slot_games, game, shocker_client, Is_player)
 
                 elif c == "ReceivedItems":
                     print("checking for item")
-                    await check_for_items(cmd, name_maps, slot_games, game, pishock_client, True)
+                    await check_for_items(cmd, name_maps, slot_games, game, shocker_client, True)
 
                 # Auto-checking locations
                 elif c == "RoomUpdate":
@@ -239,7 +239,7 @@ async def archipelago_client(pishock_client, connected_successfully):
             
   
 
-async def check_for_items(cmd, name_maps, slot_games, my_game, pishock_client, Is_player):
+async def check_for_items(cmd, name_maps, slot_games, my_game, shocker_client, Is_player):
     if cmd.get("cmd") == "ReceivedItems":
         # Received items packet.  These are 100% for the player.  Ignore PrintJSON packets that reveal items for the player.
         items = cmd.get("items")
@@ -247,7 +247,7 @@ async def check_for_items(cmd, name_maps, slot_games, my_game, pishock_client, I
             item_id = item.get("item")
             item_name = name_maps.get(my_game, {}).get(item_id, "<unknown>")
             print(f"Recieved item: {item_name} (ID {item_id})")
-            await check_for_traps(item_name, pishock_client, Is_player)
+            await check_for_traps(item_name, shocker_client, Is_player)
             
     if cmd.get("cmd") == "PrintJSON":
         for entry in cmd.get("data", []):
@@ -261,9 +261,9 @@ async def check_for_items(cmd, name_maps, slot_games, my_game, pishock_client, I
                 else:
                     print(f"Sent item: {item_name} (ID {item_id})")
                 # activation time
-                await check_for_traps(item_name, pishock_client, Is_player)
+                await check_for_traps(item_name, shocker_client, Is_player)
 
-async def check_for_traps(processed_line: str, pishock_client, Is_player):
+async def check_for_traps(processed_line: str, shocker_client, Is_player):
     if not settings.traps and not settings.otherChecks.get("activated"):
         print("Cannot find traps within Yaml file")
         return
@@ -282,7 +282,7 @@ async def check_for_traps(processed_line: str, pishock_client, Is_player):
             device_names = trap.get("devices", [])
             if any([x in processed_line.lower() for x in trap_names]) and Is_player == for_self:
                 matched = True
-                await websocket2.send_activation(device_names, pishock_client)
+                await send_activation(device_names, shocker_client)
                 break
     if not matched:
         # Only run if no trap matched
@@ -296,7 +296,7 @@ async def check_for_traps(processed_line: str, pishock_client, Is_player):
                 (mode == "send" and not Is_player) or
                 (mode == "receive" and Is_player)
             ):
-                await websocket2.send_activation(devices, pishock_client)
+                await send_activation(devices, shocker_client)
 
 #use the connect payload to find the player slot aka your slot, and then return it for the other thingimajig
 def get_my_slots(connect_payload):

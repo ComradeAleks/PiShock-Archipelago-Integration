@@ -5,6 +5,7 @@ from dataclasses import dataclass, asdict
 from typing import List, Optional
 import settings
 from utils import PiShockAuthError
+from client_base import BaseShockerClient
 
 @dataclass
 class PublishLogData:
@@ -34,12 +35,12 @@ class Command:
     Targets: Optional[List[str]]
     PublishCommands: List[PublishCommand]
 
-class PiShockClient:
+class PiShockClient(BaseShockerClient):
     def __init__(self):
         self.ws_url = (
             f"wss://broker.pishock.com/v2?"
             f"Username={settings.pishock_name}"
-            f"&ApiKey={settings.api_key}"
+            f"&ApiKey={settings.pishock_api_key}"
         )
         self.ws = None
         self._lock = asyncio.Lock()
@@ -48,38 +49,30 @@ class PiShockClient:
         print("PiShock WebSocket URL:", self.ws_url)
 
     async def connect(self, retry_interval=5):
-            while True:
-                try:
-                    print("connecting to websocket...")
-                    self.ws = await websockets.connect(
-                        self.ws_url,
-                        compression=None,
-                        max_size=None,
-                        max_queue=None
+        while True:
+            try:
+                print("connecting to websocket...")
+                self.ws = await websockets.connect(
+                    self.ws_url,
+                    compression=None,
+                    max_size=None,
+                    max_queue=None
+                )
+                await self.ws.send(json.dumps({"Operation": "PING"}))
+                response = json.loads(await asyncio.wait_for(self.ws.recv(), timeout=5.0))
+                if response.get("IsError"):
+                    await self.ws.close()
+                    raise PiShockAuthError(
+                        f"PiShock rejected the login for '{settings.pishock_name}': {response.get('Message')}"
                     )
-                    await self.ws.send(json.dumps({"Operation": "PING"}))
-                    response = json.loads(await asyncio.wait_for(self.ws.recv(), timeout=5.0))
-                    if response.get("IsError"):
-                        await self.ws.close()
-                        raise PiShockAuthError(
-                            f"PiShock rejected the login for '{settings.pishock_name}': {response.get('Message')}"
-                        )
-                    self._recv_task = asyncio.create_task(self._receive_loop())
-                    print("connected to websocket")
-                    break  # exit loop if connection is successful
-                except PiShockAuthError:
-                    raise
-                except Exception as e:
-                    print(f"Connection failed: {e}. Retrying in {retry_interval} seconds...")
-                    await asyncio.sleep(retry_interval)
-
-    async def reconnect(self):
-        await asyncio.sleep(1)
-        print("Attempting to reconnect...")
-        await self.connect()
-
-    async def handle_message(self, message):
-        print(f"Received: {message}")
+                self._recv_task = asyncio.create_task(self._receive_loop())
+                print("connected to websocket")
+                break  # exit loop if connection is successful
+            except PiShockAuthError:
+                raise
+            except Exception as e:
+                print(f"Connection failed: {e}. Retrying in {retry_interval} seconds...")
+                await asyncio.sleep(retry_interval)
 
     async def _receive_loop(self):
         try:
@@ -117,7 +110,7 @@ class PiShockClient:
                 raise ValueError(f"Unknown mode: {mode}")
 
             log_data = PublishLogData(
-                u=int(settings.USERID),
+                u=int(settings.PISHOCK_USERID),
                 ty="sc",
                 w=False,
                 h=False,
@@ -134,7 +127,7 @@ class PiShockClient:
             )
 
             publish_commands.append(PublishCommand(
-                Target=f"c{settings.share_client_ids.get(share_code, settings.hub_client_id)}-sops-{share_code}", #maybe -ops for owneer accounts?
+                Target=f"c{settings.pishock_share_client_ids.get(share_code, settings.pishock_hub_client_id)}-sops-{share_code}", #maybe -ops for owneer accounts?
                 Body=body
             ))
 
@@ -166,26 +159,3 @@ class PiShockClient:
                 print("Send error:", e)
                 return {"IsError": True, "Message": str(e)}
 
-    def get_device_commands(self, device_names):
-        all_devices = settings.devices
-        return [
-            [
-                device_name,
-                device["device_id"],
-                device["share_code"],
-                device["mode"],
-                device["intensity"],
-                device["duration"]
-            ]
-            for name in device_names
-            for device_name, device in all_devices.items()
-            if device_name == name
-        ]
-    
-async def send_activation(device_names: list[str], client: PiShockClient):
-    try:
-        commands = client.get_device_commands(device_names)
-        await client.send_activation_now(commands)
-        #print("device response:", resp)
-    except Exception as e:
-        print("Unhandled exception in send_activation:", e)
